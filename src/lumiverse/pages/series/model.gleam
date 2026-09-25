@@ -2,12 +2,14 @@ import formal/form
 import gleam/option
 import lumiverse/api/reader
 import lumiverse/api/series
+import lumiverse/offline
 import rsvp
 
 pub type Tab {
   StorylineTab
   VolumesTab
   ChaptersTab
+  DownloadsTab
 }
 
 pub type StorylineItem {
@@ -34,6 +36,8 @@ pub type Model {
     id: Int,
     series: option.Option(Result(series.Series, rsvp.Error)),
     details: option.Option(series.Details),
+    downloads: Result(List(offline.Download), String),
+    download_busy: Bool,
     time_left: option.Option(series.Time),
     admin: Bool,
     sort_ascending: Bool,
@@ -54,6 +58,11 @@ pub type Msg {
   SeriesRetrieved(Result(series.Series, rsvp.Error))
   MetadataRetrieved(Result(series.Metadata, rsvp.Error))
   DetailsRetrieved(Result(series.Details, rsvp.Error))
+  DownloadsRetrieved(Result(List(offline.Download), String))
+  DownloadChapter(series.Chapter, option.Option(series.Volume), offline.Kind)
+  DownloadEvent(offline.Event)
+  DeleteDownload(offline.Download)
+  DownloadChanged(Result(Nil, String))
   ContinuePointRetrieved(Result(reader.ContinuePoint, rsvp.Error))
   TagsRetrieved(String, Result(List(series.Tag), rsvp.Error))
   GenresRetrieved(String, Result(List(series.Tag), rsvp.Error))

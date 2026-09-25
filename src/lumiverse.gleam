@@ -17,6 +17,7 @@ import lumiverse/api/search as search_api
 import lumiverse/api/series as series_api
 import lumiverse/elements/dropdown
 import lumiverse/pages/all
+import lumiverse/pages/downloads
 import lumiverse/pages/error
 import lumiverse/pages/home
 import lumiverse/pages/integrations
@@ -27,6 +28,7 @@ import lumiverse/pages/search
 import lumiverse/pages/series/page as series
 import lumiverse/pages/settings/page as settings
 import lumiverse/pages/setup
+import lumiverse/offline
 import lumiverse/toasts
 import lustre
 import lustre/attribute
@@ -96,6 +98,7 @@ pub fn main() {
   }
   let assert Ok(_) = home.register()
   let assert Ok(_) = all.register()
+  let assert Ok(_) = downloads.register()
   let assert Ok(_) = series.register()
   let assert Ok(_) = reader.register()
   let assert Ok(_) = settings.register()
@@ -106,6 +109,7 @@ pub fn main() {
 }
 
 fn init(_) {
+  let online = offline.is_online()
   let route =
     modem.initial_uri()
     |> fn(uri) {
@@ -127,7 +131,7 @@ fn init(_) {
   #(
     Model(
       route:,
-      connecting: True,
+      connecting: online,
       username:,
       toasts: [],
       next_toast_id: 0,
@@ -140,11 +144,21 @@ fn init(_) {
     ),
     effect.batch([
       modem.init(fn(url) { router.uri_to_route(url) |> ChangeRoute }),
-      api.health(ServerHealth),
+      case online {
+        True -> api.health(ServerHealth)
+        False -> effect.none()
+      },
       case username {
         option.Some(_) -> lumiverse_api.get_preferences(GotPreferences)
         option.None -> effect.none()
       },
+      effect.from(fn(_) {
+        offline.watch_online(fn() {
+          sync_download_progress_now()
+          Nil
+        })
+        Nil
+      }),
     ]),
   )
 }
@@ -183,7 +197,10 @@ fn update(m: Model, msg: Msg) {
     )
     ServerHealth(Ok(_)) -> #(
       Model(..m, connecting: False),
-      api.setup_done(ServerSetupDone),
+      effect.batch([
+        api.setup_done(ServerSetupDone),
+        sync_download_progress(option.is_some(m.username)),
+      ]),
     )
     ServerHealth(Error(_)) -> #(
       Model(..m, connecting: False),
@@ -225,7 +242,10 @@ fn update(m: Model, msg: Msg) {
     }
     GotOIDCAccount(Ok(acc)) -> {
       localstorage.write("user", account.account_to_json(acc) |> json.to_string)
-      #(Model(..m, username: option.Some(acc.username)), effect.none())
+      #(
+        Model(..m, username: option.Some(acc.username)),
+        sync_download_progress(True),
+      )
     }
     GotOIDCAccount(Error(_)) -> {
       let assert Ok(path) = uri.parse("/login")
@@ -324,6 +344,28 @@ fn update(m: Model, msg: Msg) {
   }
 }
 
+fn sync_download_progress(logged_in: Bool) -> effect.Effect(Msg) {
+  case logged_in {
+    False -> effect.none()
+    True ->
+      effect.from(fn(_) {
+        offline.sync(account.token(), fn(_) { Nil })
+        Nil
+      })
+  }
+}
+
+fn sync_download_progress_now() -> Nil {
+  case localstorage.read("user") {
+    Ok(raw) ->
+      case json.parse(raw, account.account_decoder()) {
+        Ok(user) -> offline.sync(user.token, fn(_) { Nil })
+        Error(_) -> Nil
+      }
+    Error(_) -> Nil
+  }
+}
+
 fn view(m: Model) {
   html.div(
     [attribute.class("bg-zinc-950 text-white font-[Poppins,sans-serif]")],
@@ -394,7 +436,7 @@ fn view_nav(m: Model, route: router.Route, acc: account.Account) {
         "z-50 bg-zinc-900/85 backdrop-blur-xl border-b border-zinc-800",
       ),
       case route {
-        router.Reader(_) -> attribute.none()
+        router.Reader(_, _) -> attribute.none()
         _ -> attribute.class("sticky top-0 left-0 right-0")
       },
     ],
@@ -455,6 +497,13 @@ fn view_nav_left(m: Model) {
           option.None,
           PushRoute("/search"),
           option.Some("ph ph-[magnifying-glass]"),
+          False,
+        ),
+        dropdown.MenuItem(
+          "Downloads",
+          option.None,
+          PushRoute("/downloads"),
+          option.Some("ph ph-[download-simple]"),
           False,
         ),
       ],
@@ -649,6 +698,7 @@ fn view_main(route: router.Route, acc: account.Account) {
         router.All -> all.element([])
         router.Preferences -> preferences.element()
         router.Integrations -> integrations.element()
+        router.Downloads -> downloads.element()
         router.Settings -> settings.element([toasts.on_toast(ShowToast)])
         router.Series(series_id) ->
           series.element([
@@ -658,7 +708,7 @@ fn view_main(route: router.Route, acc: account.Account) {
               json.bool(acc.roles |> list.contains(account.Admin)),
             ),
           ])
-        router.Reader(id) -> reader.element([reader.id(id)])
+        router.Reader(id, page) -> reader.element([reader.id(id), reader.page(page)])
         router.Search(params) -> search.element([search.query(params.query)])
         _ -> error.page(error.NotFound)
       },

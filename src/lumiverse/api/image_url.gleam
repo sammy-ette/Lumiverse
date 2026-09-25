@@ -4,16 +4,17 @@ import lumiverse/api/api
 import lumiverse/api/prefs
 import plinth/browser/window
 
-pub fn reader_page(chapter_id: Int, page: Int, api_key: String, width: Int) -> String {
-  build(
+// Reader pages use one stable URL so normal reading and downloading populate
+// and consume the same durable service-worker cache entry.
+pub fn reader_page(chapter_id: Int, page: Int, api_key: String) -> String {
+  api.create_url(
     "/api/reader/image?chapterId="
       <> int.to_string(chapter_id)
       <> "&page="
       <> int.to_string(page)
       <> "&apiKey="
-      <> api_key,
-    option.Some(width),
-    option.None,
+      <> api_key
+      <> "&w=1600&optimizeDelivery=1",
   )
 }
 

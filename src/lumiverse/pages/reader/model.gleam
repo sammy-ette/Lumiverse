@@ -1,11 +1,15 @@
 import gleam/option
 import lumiverse/api/reader
 import lumiverse/api/series
+import lumiverse/offline
 import rsvp
 
 pub type Model {
   Model(
     id: Int,
+    requested_page: option.Option(Int),
+    offline_chapter: option.Option(offline.Download),
+    offline_downloads: List(offline.Download),
     loading: Bool,
     progress: option.Option(Result(reader.Progress, rsvp.Error)),
     next_chapter: option.Option(Int),
@@ -61,6 +65,7 @@ pub type SettingsSection {
 
 pub type Msg {
   ID(Int)
+  Page(Int)
   Next
   Previous
   EndStrip
@@ -74,6 +79,8 @@ pub type Msg {
   NextChapter(Result(Int, rsvp.Error))
   ProgressRetrieved(Result(reader.Progress, rsvp.Error))
   ChapterInfoRetrieved(Result(reader.ChapterInfo, rsvp.Error))
+  OfflineDownloadsRetrieved(Result(List(offline.Download), String))
+  OfflineProgressSaved(Result(Nil, String))
   SeriesMetadataRetrieved(Result(series.Metadata, rsvp.Error))
   NextChapterInfoPrefetched(Result(reader.ChapterInfo, rsvp.Error))
   PageLoaded

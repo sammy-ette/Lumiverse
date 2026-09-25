@@ -1,3 +1,4 @@
+import gleam/int
 import gleam/list
 import gleam/option
 import gleam/result
@@ -17,11 +18,12 @@ pub type Route {
   Settings
   Preferences
   Integrations
+  Downloads
   Series(String)
   Search(SearchParams)
   NotFound
   Logout
-  Reader(String)
+  Reader(String, option.Option(Int))
   Upload
 }
 
@@ -46,6 +48,7 @@ pub fn uri_to_route(uri: uri.Uri) -> Route {
       "/settings" -> Settings
       "/preferences" -> Preferences
       "/integrations" -> Integrations
+      "/downloads" -> Downloads
       "/login" -> Login
       "/upload" -> Upload
       "/all" -> All
@@ -54,13 +57,24 @@ pub fn uri_to_route(uri: uri.Uri) -> Route {
           query: list.key_find(params, "q") |> result.unwrap(""),
         ))
       "/series/" <> rest -> Series(rest)
-      "/read/" <> rest -> Reader(rest)
+      "/read/" <> rest -> Reader(rest, query_int(params, "page"))
       "/signout" -> Logout
       _ -> NotFound
     }
   }
 
   router(uri.path)
+}
+
+fn query_int(params: List(#(String, String)), key: String) -> option.Option(Int) {
+  case list.key_find(params, key) {
+    Ok(value) ->
+      case int.parse(value) {
+        Ok(number) -> option.Some(number)
+        Error(_) -> option.None
+      }
+    Error(_) -> option.None
+  }
 }
 
 pub fn direct(rel: String) -> String {

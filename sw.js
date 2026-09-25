@@ -3,6 +3,7 @@ importScripts(
 );
 
 const CACHE_VERSION = '__CACHE_VERSION__';
+const PAGE_CACHE = 'lumiverse-pages';
 const { routing, strategies, expiration, precaching, core, cacheableResponse } = workbox;
 
 core.skipWaiting();
@@ -13,7 +14,11 @@ self.addEventListener('activate', event => {
     caches.keys().then(keys =>
       Promise.all(
         keys
-          .filter(k => k.includes('lumiverse-') && !k.includes(CACHE_VERSION))
+          .filter(k =>
+            k.startsWith('lumiverse-') &&
+            k !== PAGE_CACHE &&
+            !k.includes(CACHE_VERSION)
+          )
           .map(k => caches.delete(k))
       )
     )
@@ -21,17 +26,49 @@ self.addEventListener('activate', event => {
 });
 
 precaching.precacheAndRoute([
+  { url: '/', revision: CACHE_VERSION },
   { url: '/lumiverse.js', revision: CACHE_VERSION },
   { url: '/lumiverse.css', revision: CACHE_VERSION },
+  { url: '/lumiverse.svg', revision: CACHE_VERSION },
+  { url: '/manifest.json', revision: CACHE_VERSION },
 ]);
 
 routing.registerRoute(
-  ({ url }) => url.pathname.startsWith('/api/reader/image') || url.pathname.startsWith('/api/image/'),
-  new strategies.CacheFirst({
-    cacheName: `lumiverse-reader-${CACHE_VERSION}`,
+  ({ request }) => request.mode === 'navigate',
+  new strategies.StaleWhileRevalidate({
+    cacheName: `lumiverse-shell-${CACHE_VERSION}`,
+    plugins: [
+      {
+        async handlerDidError() {
+          return precaching.matchPrecache('/');
+        },
+      },
+    ],
+  })
+);
+
+routing.registerRoute(
+  ({ url }) =>
+    url.pathname.startsWith('/api/reader/image'),
+  new strategies.StaleWhileRevalidate({
+    cacheName: PAGE_CACHE,
     plugins: [
       new cacheableResponse.CacheableResponsePlugin({ statuses: [0, 200] }),
-      new expiration.ExpirationPlugin({ maxAgeSeconds: 24 * 60 * 60 }),
+    ],
+  })
+);
+
+routing.registerRoute(
+  ({ url }) =>
+    url.pathname.startsWith('/api/image/'),
+  new strategies.StaleWhileRevalidate({
+    cacheName: `lumiverse-images-${CACHE_VERSION}`,
+    plugins: [
+      new cacheableResponse.CacheableResponsePlugin({ statuses: [0, 200] }),
+      new expiration.ExpirationPlugin({
+        maxAgeSeconds: 7 * 24 * 60 * 60,
+        maxEntries: 400,
+      }),
     ],
   })
 );
@@ -39,7 +76,8 @@ routing.registerRoute(
 routing.registerRoute(
   ({ url }) =>
     url.pathname.startsWith('/api/reader/chapter-info') ||
-    url.pathname.startsWith('/api/reader/chapter-detail'),
+    url.pathname.startsWith('/api/reader/chapter-detail') ||
+    url.pathname.startsWith('/api/reader/get-progress'),
   new strategies.StaleWhileRevalidate({
     cacheName: `lumiverse-api-${CACHE_VERSION}`,
     plugins: [
@@ -76,5 +114,4 @@ routing.registerRoute(
   new strategies.NetworkOnly()
 );
 
-// everything else goes network first
 routing.setDefaultHandler(new strategies.NetworkOnly());

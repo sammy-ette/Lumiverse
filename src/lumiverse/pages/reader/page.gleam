@@ -23,6 +23,7 @@ import lumiverse/pages/reader/menu
 import lumiverse/pages/reader/model
 import lumiverse/pages/reader/settings
 import lumiverse/pages/reader/utils
+import lumiverse/offline
 import lustre
 import lustre/attribute
 import lustre/component
@@ -41,6 +42,9 @@ pub fn register() {
       component.on_attribute_change("chapter-id", fn(value) {
         int.parse(value) |> result.map(model.ID)
       }),
+      component.on_attribute_change("page", fn(value) {
+        int.parse(value) |> result.map(model.Page)
+      }),
       component.on_disconnect(model.Unmount),
     ])
   lustre.register(app, "reader-page")
@@ -58,12 +62,22 @@ pub fn id(id: String) {
   attribute.attribute("chapter-id", id)
 }
 
+pub fn page(page: option.Option(Int)) {
+  attribute.attribute("page", case page {
+    option.Some(value) -> int.to_string(value)
+    option.None -> ""
+  })
+}
+
 pub fn init(_) {
   let prefs = settings.load_prefs()
   let show_hint = localstorage.read("reader_hint_seen") |> result.is_error
   #(
     model.Model(
       id: 0,
+      requested_page: option.None,
+      offline_chapter: option.None,
+      offline_downloads: [],
       loading: True,
       progress: option.None,
       prev_chapter: option.None,
@@ -114,16 +128,11 @@ pub fn init(_) {
 
 fn build_page_url(chapter_id: Int, page: Int) -> String {
   let user = account.get()
-  let viewport_w =
-    float.truncate(
-      int.to_float(window.inner_width(window.self()))
-      *. utils.device_pixel_ratio()
-      *. 1.25,
-    )
-  image_url.reader_page(chapter_id, page, user |> account.image_key, viewport_w)
+  image_url.reader_page(chapter_id, page, user |> account.image_key)
 }
 
 fn preload_pages(
+  _m: model.Model,
   chapter_id: Int,
   from_page: Int,
   max_page: Int,
@@ -134,11 +143,28 @@ fn preload_pages(
     |> list.each(fn(offset) {
       let page = from_page + offset
       case page <= max_page {
-        True -> utils.preload_image(build_page_url(chapter_id, page))
+      True -> utils.preload_image(build_page_url(chapter_id, page))
         False -> Nil
       }
     })
   })
+}
+
+fn save_progress_effect(
+  m: model.Model,
+  progress: reader.Progress,
+) -> effect.Effect(model.Msg) {
+  case m.offline_chapter {
+    option.Some(download) ->
+      effect.from(fn(dispatch) {
+        offline.save_progress(download, progress, fn(result) {
+          dispatch(model.OfflineProgressSaved(result))
+          Nil
+        })
+        Nil
+      })
+    option.None -> reader.save_progress(progress, model.ProgressUpdate)
+  }
 }
 
 fn apply_chapter_info(
@@ -146,11 +172,20 @@ fn apply_chapter_info(
   chapter_info: reader.ChapterInfo,
 ) -> #(model.Model, effect.Effect(model.Msg)) {
   let assert option.Some(Ok(progress)) = m.progress
+  let requested_page = case m.requested_page {
+    option.Some(page) ->
+      case chapter_info.pages > 0 {
+        True -> int.clamp(page, min: 0, max: chapter_info.pages - 1)
+        False -> 0
+      }
+    option.None -> progress.page_number
+  }
   let updated_progress =
     reader.Progress(
       ..progress,
       series_id: chapter_info.series_id,
       volume_id: chapter_info.volume_id,
+      page_number: requested_page,
     )
   let m =
     model.Model(
@@ -181,6 +216,7 @@ fn apply_chapter_info(
         model.LongStrip -> effect.from(fn(_) { utils.observe_lazy_images() })
         model.PageByPage ->
           preload_pages(
+            m,
             updated_progress.chapter_id,
             updated_progress.page_number,
             chapter_info.pages - 1,
@@ -191,12 +227,137 @@ fn apply_chapter_info(
   )
 }
 
+fn apply_offline_chapter(
+  m: model.Model,
+  download: offline.Download,
+  downloads: List(offline.Download),
+) -> #(model.Model, effect.Effect(model.Msg)) {
+  let volume_id = option.unwrap(download.volume_id, 0)
+  let pages = download.pages |> int.max(0)
+  let page_number = case pages {
+    0 -> 0
+    _ -> int.clamp(
+      case m.requested_page {
+        option.Some(page) -> page
+        option.None -> download.progress_page
+      },
+      min: 0,
+      max: pages - 1,
+    )
+  }
+  let chapter_info = reader.ChapterInfo(
+    volume_id: volume_id,
+    series_id: download.series_id,
+    series_name: download.series_name,
+    library_id: download.library_id,
+    pages:,
+    subtitle: download.subtitle,
+  )
+  let progress = reader.Progress(
+    volume_id:,
+    chapter_id: download.chapter_id,
+    page_number:,
+    series_id: download.series_id,
+    library_id: download.library_id,
+  )
+  let #(prev_chapter, next_chapter) =
+    offline_neighbors(downloads, download.series_id, download.chapter_id)
+  let m = model.Model(
+    ..m,
+    id: download.chapter_id,
+    loading: False,
+    offline_chapter: option.Some(download),
+    progress: option.Some(Ok(progress)),
+    chapter_info: option.Some(chapter_info),
+    pending_chapter_info: option.None,
+    prev_chapter:,
+    next_chapter:,
+    offline_downloads: downloads,
+  )
+  utils.update_title(m)
+  #(
+    m,
+    case m.reading_mode {
+      model.LongStrip -> effect.from(fn(_) { utils.observe_lazy_images() })
+      model.PageByPage ->
+        preload_pages(
+          m,
+          progress.chapter_id,
+          progress.page_number,
+          pages - 1,
+          m.prefs.preload_count,
+        )
+    },
+  )
+}
+
+fn offline_neighbors(
+  downloads: List(offline.Download),
+  series_id: Int,
+  chapter_id: Int,
+) -> #(option.Option(Int), option.Option(Int)) {
+  let sorted =
+    downloads
+    |> list.filter(fn(download) {
+      download.status == offline.Complete && download.series_id == series_id
+    })
+    |> list.sort(fn(a, b) {
+      let sort_cmp = float.compare(a.sort_order, b.sort_order)
+      case sort_cmp {
+        order.Eq -> {
+          let volume_order = float.compare(a.volume_order, b.volume_order)
+          case volume_order {
+            order.Eq -> int.compare(a.chapter_id, b.chapter_id)
+            _ -> volume_order
+          }
+        }
+        _ -> sort_cmp
+      }
+    })
+  find_offline_neighbors(sorted, chapter_id, option.None)
+}
+
+fn find_offline_neighbors(
+  downloads: List(offline.Download),
+  chapter_id: Int,
+  previous: option.Option(Int),
+) -> #(option.Option(Int), option.Option(Int)) {
+  case downloads {
+    [] -> #(option.None, option.None)
+    [download, ..rest] ->
+      case download.chapter_id == chapter_id {
+        True -> #(
+          previous,
+          case list.first(rest) {
+            Ok(next) -> option.Some(next.chapter_id)
+            Error(_) -> option.None
+          },
+        )
+        False -> find_offline_neighbors(rest, chapter_id, option.Some(download.chapter_id))
+      }
+  }
+}
+
 pub fn update(m: model.Model, msg: model.Msg) {
   case msg {
+    model.Page(page) -> {
+      let requested_page = case page <= 1 {
+        True -> 0
+        False -> page - 1
+      }
+      let m = model.Model(..m, requested_page: option.Some(requested_page))
+      case m.chapter_info, m.progress {
+        option.Some(_), option.Some(Ok(_)) -> update(m, model.GoToPage(requested_page))
+        _, _ -> #(m, effect.none())
+      }
+    }
     model.ID(id) -> #(
       model.Model(
         ..m,
         id:,
+        requested_page: option.None,
+        offline_chapter: option.None,
+        offline_downloads: [],
         loading: True,
         progress: option.None,
         chapter_info: option.None,
@@ -207,34 +368,62 @@ pub fn update(m: model.Model, msg: model.Msg) {
       effect.batch([
         reader.progress(id, model.ProgressRetrieved),
         reader.chapter_info(id, model.ChapterInfoRetrieved),
+        effect.from(fn(dispatch) {
+          offline.load(fn(result) {
+            dispatch(model.OfflineDownloadsRetrieved(result))
+            Nil
+          })
+          Nil
+        }),
       ]),
     )
 
     model.ProgressRetrieved(Ok(progress)) ->
-      case m.pending_chapter_info {
-        option.Some(chapter_info) ->
-          apply_chapter_info(
-            model.Model(
-              ..m,
-              progress: option.Some(Ok(progress)),
-              pending_chapter_info: option.None,
-            ),
-            chapter_info,
-          )
-        option.None -> #(
-          model.Model(..m, progress: option.Some(Ok(progress))),
-          effect.none(),
-        )
+      case m.offline_chapter {
+        option.Some(_) -> #(m, effect.none())
+        option.None ->
+          case m.pending_chapter_info {
+            option.Some(chapter_info) ->
+              apply_chapter_info(
+                model.Model(
+                  ..m,
+                  progress: option.Some(Ok(progress)),
+                  pending_chapter_info: option.None,
+                ),
+                chapter_info,
+              )
+            option.None -> #(
+              model.Model(..m, progress: option.Some(Ok(progress))),
+              effect.none(),
+            )
+          }
       }
 
     model.ChapterInfoRetrieved(Ok(chapter_info)) ->
-      case m.progress {
-        option.Some(Ok(_)) -> apply_chapter_info(m, chapter_info)
-        _ -> #(
-          model.Model(..m, pending_chapter_info: option.Some(chapter_info)),
-          effect.none(),
-        )
+      case m.offline_chapter {
+        option.Some(_) -> #(m, effect.none())
+        option.None ->
+          case m.progress {
+            option.Some(Ok(_)) -> apply_chapter_info(m, chapter_info)
+            _ -> #(
+              model.Model(..m, pending_chapter_info: option.Some(chapter_info)),
+              effect.none(),
+            )
+          }
       }
+    model.OfflineDownloadsRetrieved(Ok(downloads)) -> {
+      let m = model.Model(..m, offline_downloads: downloads)
+      case list.find(downloads, fn(download) {
+        download.chapter_id == m.id && download.status == offline.Complete
+      }) {
+        Ok(download) -> apply_offline_chapter(m, download, downloads)
+        Error(_) -> #(m, effect.none())
+      }
+    }
+    model.OfflineDownloadsRetrieved(Error(_)) -> #(m, effect.none())
+
+    model.OfflineProgressSaved(Ok(Nil)) -> update(m, model.ProgressUpdate(Ok(Nil)))
+    model.OfflineProgressSaved(Error(_)) -> update(m, model.ProgressUpdate(Ok(Nil)))
 
     model.NextChapterInfoPrefetched(_) -> #(m, effect.none())
     model.SeriesMetadataRetrieved(Ok(meta)) -> {
@@ -250,20 +439,28 @@ pub fn update(m: model.Model, msg: model.Msg) {
         _, _ -> #(m, effect.none())
       }
     }
-    model.PreviousChapter(Ok(id)) -> #(
-      model.Model(..m, prev_chapter: case id {
-        -1 -> option.None
-        _ -> option.Some(id)
-      }),
-      effect.none(),
-    )
-    model.NextChapter(Ok(id)) -> #(
-      model.Model(..m, next_chapter: case id {
-        -1 -> option.None
-        _ -> option.Some(id)
-      }),
-      effect.none(),
-    )
+    model.PreviousChapter(Ok(id)) ->
+      case m.offline_chapter {
+        option.Some(_) -> #(m, effect.none())
+        option.None -> #(
+          model.Model(..m, prev_chapter: case id {
+            -1 -> option.None
+            _ -> option.Some(id)
+          }),
+          effect.none(),
+        )
+      }
+    model.NextChapter(Ok(id)) ->
+      case m.offline_chapter {
+        option.Some(_) -> #(m, effect.none())
+        option.None -> #(
+          model.Model(..m, next_chapter: case id {
+            -1 -> option.None
+            _ -> option.Some(id)
+          }),
+          effect.none(),
+        )
+      }
     model.NavigateRight ->
       case m.prefs.direction {
         model.LTR -> update(m, model.Next)
@@ -296,6 +493,7 @@ pub fn update(m: model.Model, msg: model.Msg) {
       }
       let preload_eff =
         preload_pages(
+          m,
           advanced_progress.chapter_id,
           advanced_progress.page_number,
           chapter_info.pages - 1,
@@ -308,7 +506,7 @@ pub fn update(m: model.Model, msg: model.Msg) {
           image_loaded: False,
         ),
         effect.batch([
-          reader.save_progress(advanced_progress, model.ProgressUpdate),
+          save_progress_effect(m, advanced_progress),
           prefetch_eff,
           preload_eff,
         ]),
@@ -342,8 +540,9 @@ pub fn update(m: model.Model, msg: model.Msg) {
               image_loaded: False,
             ),
             effect.batch([
-              reader.save_progress(advanced_progress, model.ProgressUpdate),
+              save_progress_effect(m, advanced_progress),
               preload_pages(
+                m,
                 advanced_progress.chapter_id,
                 advanced_progress.page_number,
                 chapter_info.pages - 1,
@@ -369,8 +568,9 @@ pub fn update(m: model.Model, msg: model.Msg) {
           editing_page: False,
         ),
         effect.batch([
-          reader.save_progress(new_progress, model.ProgressUpdate),
+          save_progress_effect(m, new_progress),
           preload_pages(
+            m,
             new_progress.chapter_id,
             new_progress.page_number,
             chapter_info.pages - 1,
@@ -393,7 +593,7 @@ pub fn update(m: model.Model, msg: model.Msg) {
       #(
         model.Model(..m, progress: option.Some(Ok(finished_progress))),
         effect.batch([
-          reader.save_progress(finished_progress, model.ProgressUpdate),
+          save_progress_effect(m, finished_progress),
           effect.from(fn(_) { utils.window_scroll_to(0.0) }),
         ]),
       )
@@ -412,11 +612,15 @@ pub fn update(m: model.Model, msg: model.Msg) {
             model.Model(..m, progress: option.None),
             effect.batch([
               modem.push(next_uri, option.None, option.None),
-              scrobble.report_chapter_read(
-                current_progress.series_id,
-                current_progress.chapter_id,
-                fn(_) { model.Nothing },
-              ),
+              case m.offline_chapter {
+                option.Some(_) -> effect.none()
+                option.None ->
+                  scrobble.report_chapter_read(
+                    current_progress.series_id,
+                    current_progress.chapter_id,
+                    fn(_) { model.Nothing },
+                  )
+              },
             ]),
           )
         }
@@ -543,19 +747,8 @@ pub fn view(m: model.Model) {
 
 fn reader_view(m: model.Model, progress: reader.Progress) {
   let user = account.get()
-  let viewport_w =
-    float.truncate(
-      int.to_float(window.inner_width(window.self()))
-      *. utils.device_pixel_ratio()
-      *. 1.25,
-    )
   let page_image_url = fn(page: Int) {
-    image_url.reader_page(
-      progress.chapter_id,
-      page,
-      user |> account.image_key,
-      viewport_w,
-    )
+    image_url.reader_page(progress.chapter_id, page, user |> account.image_key)
   }
 
   html.div(

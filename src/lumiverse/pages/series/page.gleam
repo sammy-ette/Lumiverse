@@ -18,6 +18,7 @@ import lumiverse/elements/tag
 import lumiverse/pages/error
 import lumiverse/pages/series/editor
 import lumiverse/pages/series/model.{type Model, type Msg, Model}
+import lumiverse/offline
 import lustre
 import lustre/attribute
 import lustre/component
@@ -60,6 +61,8 @@ fn init(_) {
       id: 0,
       series: option.None,
       details: option.None,
+      downloads: Error("loading"),
+      download_busy: False,
       time_left: option.None,
       admin: False,
       sort_ascending: True,
@@ -81,7 +84,10 @@ fn update(m: Model, msg: Msg) {
     model.Admin(admin) -> #(Model(..m, admin:), effect.none())
     model.SeriesID(id) -> #(
       Model(..m, id:),
-      series.get(id, model.SeriesRetrieved),
+      effect.batch([
+        series.get(id, model.SeriesRetrieved),
+        load_downloads(),
+      ]),
     )
     model.SeriesRetrieved(Ok(srs)) -> {
       document.set_title(srs.name <> " | Lumiverse")
@@ -116,6 +122,69 @@ fn update(m: Model, msg: Msg) {
       effect.none(),
     )
     model.DetailsRetrieved(Error(_)) -> #(m, effect.none())
+    model.DownloadsRetrieved(downloads) -> #(
+      Model(..m, downloads: downloads),
+      effect.none(),
+    )
+    model.DownloadChapter(chapter, volume, kind) ->
+      case m.series {
+        option.Some(Ok(srs)) -> #(
+          Model(..m, download_busy: True),
+          effect.from(fn(dispatch) {
+            let user = account.get()
+            offline.start_download(
+              srs,
+              volume,
+              kind,
+              chapter,
+              account.image_key(user),
+              fn(event) {
+                dispatch(model.DownloadEvent(event))
+                Nil
+              },
+            )
+            Nil
+          }),
+        )
+        _ -> #(m, effect.none())
+      }
+    model.DownloadEvent(event) ->
+      case event {
+        offline.Started(key, completed, _) -> #(
+          Model(..m, download_busy: True),
+          load_downloads_with_progress(key, completed),
+        )
+        offline.Progress(key, completed, _) -> #(
+          update_download_progress(m, key, completed),
+          effect.none(),
+        )
+        offline.Finished(_, _, _) -> #(
+          Model(..m, download_busy: False),
+          load_downloads(),
+        )
+        offline.DownloadError(_, _) -> #(
+          Model(..m, download_busy: False),
+          load_downloads(),
+        )
+      }
+    model.DeleteDownload(download) -> #(
+      Model(..m, download_busy: True),
+      effect.from(fn(dispatch) {
+        offline.delete_chapter(download, fn(result) {
+          dispatch(model.DownloadChanged(result))
+          Nil
+        })
+        Nil
+      }),
+    )
+    model.DownloadChanged(Ok(_)) -> #(
+      Model(..m, download_busy: False),
+      load_downloads(),
+    )
+    model.DownloadChanged(Error(_)) -> #(
+      Model(..m, download_busy: False),
+      effect.none(),
+    )
     model.TimeLeftRetrieved(Ok(t)) -> #(
       Model(..m, time_left: option.Some(t)),
       effect.none(),
@@ -178,15 +247,210 @@ fn update(m: Model, msg: Msg) {
 
 fn view(m: Model) {
   case m.series {
-    option.Some(Error(_)) -> error.page(error.NotFound)
+    option.Some(Error(_)) -> offline_display(m)
     option.Some(Ok(srs)) ->
       case srs.metadata, m.details {
         option.Some(metadata), option.Some(details) ->
           display(m, srs, metadata, details)
-        _, _ -> loading_display(option.Some(srs))
+        _, _ -> offline_display_with_fallback(m, option.Some(srs))
       }
-    option.None -> loading_display(option.None)
+    option.None -> offline_display(m)
   }
+}
+
+fn offline_display(m: Model) -> element.Element(Msg) {
+  offline_display_with_fallback(m, option.None)
+}
+
+fn offline_display_with_fallback(
+  m: Model,
+  fallback: option.Option(series.Series),
+) -> element.Element(Msg) {
+  case m.downloads {
+    Error("loading") -> loading_display(fallback)
+    Error(_) -> error.page(error.NotFound)
+    Ok(downloads) -> {
+      let saved = list.filter(downloads, fn(download) { download.series_id == m.id })
+      case saved {
+        [] ->
+          case m.series {
+            option.Some(Error(_)) -> error.page(error.NotFound)
+            _ -> loading_display(fallback)
+          }
+        _ -> offline_series_display(m, saved)
+      }
+    }
+  }
+}
+
+fn offline_series_display(
+  m: Model,
+  downloads: List(offline.Download),
+) -> element.Element(Msg) {
+  let series_name = case list.first(downloads) {
+    Ok(download) -> download.series_name
+    Error(_) -> "Offline series"
+  }
+  let volumes = offline_volume_groups(downloads)
+  let standalone = list.filter(downloads, fn(download) {
+    download.volume_id == option.None && download.kind == offline.Chapter
+  })
+  let specials = list.filter(downloads, fn(download) {
+    download.kind == offline.Special
+  })
+  html.div([attribute.class("font-[Poppins,sans-serif] flex flex-col gap-5")], [
+    html.div([attribute.class("flex items-start justify-between gap-4")], [
+      html.div([], [
+        html.h1([attribute.class("text-3xl sm:text-4xl font-bold")], [element.text(series_name)]),
+        html.p([attribute.class("text-sm text-zinc-400 mt-1")], [
+          element.text("Offline downloads"),
+        ]),
+      ]),
+      html.a([
+        attribute.href("/downloads"),
+        attribute.class("text-sm text-violet-400 hover:text-violet-300 shrink-0"),
+      ], [element.text("All downloads")]),
+    ]),
+    html.div([attribute.class("flex flex-col gap-4")],
+      list.append(
+        list.map(volumes, fn(volume) { offline_volume_block(m.download_busy, volume) }),
+        [
+          offline_record_section(m.download_busy, "Standalone chapters", standalone),
+          offline_record_section(m.download_busy, "Specials", specials),
+        ],
+      ),
+    ),
+  ])
+}
+
+fn offline_volume_groups(
+  downloads: List(offline.Download),
+) -> List(#(Float, String, List(offline.Download))) {
+  list.fold(
+    list.filter(downloads, fn(download) { download.volume_id != option.None }),
+    [],
+    fn(groups, download) {
+      let name = option.unwrap(download.volume_name, "Volume")
+      case list.find(groups, fn(group: #(Float, String, List(offline.Download))) {
+        group.1 == name
+      }) {
+        Error(_) -> list.append(groups, [#(download.volume_order, name, [download])])
+        Ok(_) -> list.map(groups, fn(group) {
+          case group {
+            #(order, group_name, items) if group_name == name ->
+              #(order, group_name, [download, ..items])
+            _ -> group
+          }
+        })
+      }
+    },
+  )
+  |> list.sort(fn(a, b) {
+    let #(a_order, _, _) = a
+    let #(b_order, _, _) = b
+    float.compare(a_order, b_order)
+  })
+}
+
+fn offline_volume_block(
+  busy: Bool,
+  volume: #(Float, String, List(offline.Download)),
+) -> element.Element(Msg) {
+  let #(_, name, downloads) = volume
+  html.section([attribute.class("rounded-lg border border-zinc-800 bg-zinc-900/40 p-3")], [
+    html.h3([attribute.class("text-sm font-semibold text-zinc-200 mb-2")], [element.text(name)]),
+    html.div([attribute.class("flex flex-col gap-2")],
+      list.map(
+        list.sort(downloads, fn(a, b) { float.compare(a.sort_order, b.sort_order) }),
+        fn(download) { offline_record_row(busy, download) },
+      ),
+    ),
+  ])
+}
+
+fn offline_record_section(
+  busy: Bool,
+  title: String,
+  downloads: List(offline.Download),
+) -> element.Element(Msg) {
+  case downloads {
+    [] -> element.none()
+    _ -> html.section([attribute.class("rounded-lg border border-zinc-800 bg-zinc-900/40 p-3")], [
+      html.h3([attribute.class("text-sm font-semibold text-zinc-200 mb-2")], [element.text(title)]),
+      html.div([attribute.class("flex flex-col gap-2")],
+        list.map(
+          list.sort(downloads, fn(a, b) { float.compare(a.sort_order, b.sort_order) }),
+          fn(download) { offline_record_row(busy, download) },
+        ),
+      ),
+    ])
+  }
+}
+
+fn offline_record_row(busy: Bool, download: offline.Download) -> element.Element(Msg) {
+  html.div([attribute.class("rounded-lg border border-zinc-800 bg-zinc-950/50 px-3 py-2")], [
+    html.div([attribute.class("flex items-center gap-3")], [
+      html.div([attribute.class("min-w-0 flex-1")], [
+        html.p([attribute.class("truncate text-sm text-zinc-200")], [element.text(download.chapter_title)]),
+        html.p([attribute.class("text-xs text-zinc-500")], [
+          element.text(int.to_string(download.completed_pages) <> "/" <> int.to_string(download.pages) <> " pages · " <> download_status(download)),
+        ]),
+      ]),
+      case download.status {
+        offline.Complete -> html.a([
+          attribute.href("/read/" <> int.to_string(download.chapter_id)),
+          attribute.class("text-sm text-violet-400 hover:text-violet-300"),
+        ], [element.text("Read")])
+        _ -> element.none()
+      },
+      button.icon("ph ph-[trash]", "Delete download", [
+        button.ghost(),
+        attribute.disabled(busy),
+        event.on_click(model.DeleteDownload(download)),
+      ]),
+    ]),
+    cached_page_links(download),
+  ])
+}
+
+fn load_downloads() -> effect.Effect(Msg) {
+  effect.from(fn(dispatch) {
+    offline.load(fn(result) {
+      dispatch(model.DownloadsRetrieved(result))
+      Nil
+    })
+    Nil
+  })
+}
+
+fn load_downloads_with_progress(key: String, completed: Int) -> effect.Effect(Msg) {
+  effect.from(fn(dispatch) {
+    offline.load(fn(result) {
+      dispatch(model.DownloadsRetrieved(
+        result |> result.map(fn(downloads) {
+          list.map(downloads, fn(download) {
+            case download.key == key {
+              True -> offline.Download(..download, completed_pages: completed)
+              False -> download
+            }
+          })
+        }),
+      ))
+      Nil
+    })
+    Nil
+  })
+}
+
+fn update_download_progress(m: Model, key: String, completed: Int) -> Model {
+  Model(..m, downloads: m.downloads |> result.map(fn(downloads) {
+    list.map(downloads, fn(download) {
+      case download.key == key {
+        True -> offline.Download(..download, completed_pages: completed)
+        False -> download
+      }
+    })
+  }))
 }
 
 fn loading_display(srs: option.Option(series.Series)) {
@@ -366,7 +630,7 @@ fn display(
         [
           attribute.class("relative z-10 flex flex-col gap-4"),
         ],
-        [about_section(metadata), content_tabs(m, details, api_key)],
+        [about_section(metadata), content_tabs(m, srs, details, api_key)],
       ),
     ],
   )
@@ -729,6 +993,7 @@ fn parse_summary(text: String) -> ParsedSummary {
 
 fn content_tabs(
   m: Model,
+  srs: series.Series,
   details: series.Details,
   api_key: String,
 ) -> element.Element(Msg) {
@@ -743,6 +1008,7 @@ fn content_tabs(
         storyline_tab(m, details, filtered_chapters, api_key)
       model.VolumesTab -> volumes_tab(m, details, api_key)
       model.ChaptersTab -> chapters_tab(m, filtered_chapters, api_key)
+      model.DownloadsTab -> downloads_tab(m, srs, details)
     },
   ])
 }
@@ -792,6 +1058,11 @@ fn tab_bar(
             model.SetTab(model.ChaptersTab),
           )
       },
+      tab_button(
+        "Downloads",
+        m.active_tab == model.DownloadsTab,
+        model.SetTab(model.DownloadsTab),
+      ),
     ]),
     button.icon_label(
       case m.sort_ascending {
@@ -941,6 +1212,249 @@ fn chapters_tab(
       )
     }),
   )
+}
+
+fn downloads_tab(
+  m: Model,
+  srs: series.Series,
+  details: series.Details,
+) -> element.Element(Msg) {
+  case m.downloads {
+    Error("loading") -> html.div([attribute.class("text-sm text-zinc-400")], [
+      html.i([attribute.class("ph ph-[spinner-ball] animate-spin mr-2")], []),
+      element.text("Loading offline downloads…"),
+    ])
+    Error(error) -> html.p([attribute.class("text-sm text-red-400")], [
+      element.text("Offline storage is unavailable: " <> error),
+    ])
+    Ok(_) ->
+      html.div([attribute.class("flex flex-col gap-5")], [
+        html.div([attribute.class("flex items-center justify-between gap-3")], [
+          html.p([attribute.class("text-sm text-zinc-400")], [
+            element.text("Save chapters here for reliable, offline reading. Volumes, standalone chapters, and specials stay separate."),
+          ]),
+          case m.download_busy {
+            True -> html.span([attribute.class("text-xs text-violet-400 shrink-0")], [
+              element.text("Downloading…"),
+            ])
+            False -> element.none()
+          },
+        ]),
+        html.div([attribute.class("flex flex-col gap-4")],
+          list.map(details.volumes, fn(volume) {
+            download_volume(m, srs, volume)
+          })
+          |> list.append([
+            download_chapter_group(
+              m,
+              srs,
+              "Standalone chapters",
+              standalone_chapters(details),
+              option.None,
+              offline.Chapter,
+            ),
+            download_chapter_group(
+              m,
+              srs,
+              "Specials",
+              standalone_specials(details),
+              option.None,
+              offline.Special,
+            ),
+          ]),
+        ),
+      ])
+  }
+}
+
+fn download_volume(
+  m: Model,
+  srs: series.Series,
+  volume: series.Volume,
+) -> element.Element(Msg) {
+  download_chapter_group(
+    m,
+    srs,
+    volume.name,
+    volume.chapters,
+    option.Some(volume),
+    offline.Chapter,
+  )
+}
+
+fn download_chapter_group(
+  m: Model,
+  srs: series.Series,
+  title: String,
+  chapters: List(series.Chapter),
+  volume: option.Option(series.Volume),
+  kind: offline.Kind,
+) -> element.Element(Msg) {
+  case chapters {
+    [] -> element.none()
+    _ -> html.section([attribute.class("rounded-lg border border-zinc-800 bg-zinc-900/40 p-3")], [
+      html.h3([attribute.class("text-sm font-semibold text-zinc-200 mb-2")], [element.text(title)]),
+      html.div([attribute.class("flex flex-col gap-2")],
+        list.map(list.sort(chapters, chapter_sort(m.sort_ascending)), fn(chapter) {
+          download_chapter_row(m, srs, volume, kind, chapter)
+        }),
+      ),
+    ])
+  }
+}
+
+fn chapter_sort(ascending: Bool) {
+  fn(a: series.Chapter, b: series.Chapter) {
+    let cmp = float.compare(a.sort_order, b.sort_order)
+    case ascending {
+      True -> cmp
+      False -> order.negate(cmp)
+    }
+  }
+}
+
+fn standalone_chapters(details: series.Details) -> List(series.Chapter) {
+  list.filter(details.chapters, fn(chapter) {
+    !chapter_in_volume(details, chapter.id) && !special_chapter(details, chapter.id)
+  })
+}
+
+fn standalone_specials(details: series.Details) -> List(series.Chapter) {
+  list.filter(details.specials, fn(chapter) {
+    !chapter_in_volume(details, chapter.id)
+  })
+}
+
+fn chapter_in_volume(details: series.Details, chapter_id: Int) -> Bool {
+  list.any(details.volumes, fn(volume) {
+    list.any(volume.chapters, fn(chapter) { chapter.id == chapter_id })
+  })
+}
+
+fn special_chapter(details: series.Details, chapter_id: Int) -> Bool {
+  list.any(details.specials, fn(chapter) { chapter.id == chapter_id })
+}
+
+fn find_download(m: Model, srs: series.Series, chapter: series.Chapter) -> Result(offline.Download, Nil) {
+  case m.downloads {
+    Error(_) -> Error(Nil)
+    Ok(downloads) ->
+      list.find(downloads, fn(download) {
+        download.key == offline.key(srs.id, chapter.id)
+      })
+      |> result.map_error(fn(_) { Nil })
+  }
+}
+
+fn download_chapter_row(
+  m: Model,
+  srs: series.Series,
+  volume: option.Option(series.Volume),
+  kind: offline.Kind,
+  chapter: series.Chapter,
+) -> element.Element(Msg) {
+  let download = find_download(m, srs, chapter)
+  html.div([attribute.class("rounded-lg border border-zinc-800 bg-zinc-950/50 px-3 py-2")], [
+    html.div([attribute.class("flex items-center gap-3")], [
+      html.div([attribute.class("min-w-0 flex-1")], [
+        html.p([attribute.class("truncate text-sm text-zinc-200")], [element.text(chapter.title)]),
+        html.p([attribute.class("text-xs text-zinc-500")], [
+          element.text(int.to_string(chapter.pages) <> " pages"),
+        ]),
+      ]),
+      download_action(m, volume, kind, chapter, download),
+    ]),
+    case download {
+      Error(_) -> element.none()
+      Ok(saved) -> cached_page_links(saved)
+    },
+  ])
+}
+
+fn download_action(
+  m: Model,
+  volume: option.Option(series.Volume),
+  kind: offline.Kind,
+  chapter: series.Chapter,
+  download: Result(offline.Download, Nil),
+) -> element.Element(Msg) {
+  case download {
+    Error(_) -> button.icon_label("ph ph-[download-simple]", "Download", [
+      button.primary(),
+      attribute.disabled(m.download_busy),
+      event.on_click(model.DownloadChapter(chapter, volume, kind)),
+    ])
+    Ok(saved) -> html.div([attribute.class("flex items-center gap-2 shrink-0")], [
+      html.span([attribute.class("text-xs text-zinc-500 hidden sm:inline")], [
+        element.text(download_status(saved)),
+      ]),
+      case saved.status {
+        offline.Complete -> html.a([
+          attribute.href("/read/" <> int.to_string(saved.chapter_id)),
+          attribute.class("text-sm text-violet-400 hover:text-violet-300"),
+        ], [element.text("Read")])
+        _ -> button.button("Resume", [
+          button.secondary(),
+          attribute.disabled(m.download_busy),
+          event.on_click(model.DownloadChapter(chapter, volume, kind)),
+        ])
+      },
+      button.icon("ph ph-[trash]", "Delete download", [
+        button.ghost(),
+        attribute.disabled(m.download_busy),
+        event.on_click(model.DeleteDownload(saved)),
+      ]),
+    ])
+  }
+}
+
+fn download_status(download: offline.Download) -> String {
+  case download.status {
+    offline.Queued -> "queued"
+    offline.Downloading -> int.to_string(download.completed_pages) <> "/" <> int.to_string(download.pages)
+    offline.Partial -> "partial " <> int.to_string(download.completed_pages) <> "/" <> int.to_string(download.pages)
+    offline.Complete -> "available offline"
+    offline.Failed -> "failed"
+  }
+}
+
+fn cached_page_links(download: offline.Download) -> element.Element(Msg) {
+  case download.completed_pages <= 0 {
+    True -> element.none()
+    False ->
+      html.details([attribute.class("mt-2")], [
+        html.summary([attribute.class("cursor-pointer text-xs text-zinc-500 hover:text-zinc-300")], [
+          element.text("Browse " <> int.to_string(download.completed_pages) <> " saved pages"),
+        ]),
+        html.div([attribute.class("flex flex-wrap gap-1 pt-2")],
+          list.map(page_numbers(download.completed_pages), fn(page) {
+            html.a([
+              attribute.href(
+                "/read/"
+                  <> int.to_string(download.chapter_id)
+                  <> "?page="
+                  <> int.to_string(page + 1),
+              ),
+              attribute.class("text-xs rounded bg-zinc-800 px-2 py-1 text-zinc-300 hover:bg-violet-600 hover:text-white"),
+            ], [element.text(int.to_string(page + 1))])
+          }),
+        ),
+      ])
+  }
+}
+
+fn page_numbers(last_count: Int) -> List(Int) {
+  case last_count <= 0 {
+    True -> []
+    False -> [0, ..page_numbers_from(1, last_count - 1)]
+  }
+}
+
+fn page_numbers_from(current: Int, last: Int) -> List(Int) {
+  case current > last {
+    True -> []
+    False -> [current, ..page_numbers_from(current + 1, last)]
+  }
 }
 
 fn tab_button(label: String, active: Bool, msg: Msg) {
