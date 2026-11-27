@@ -70,6 +70,7 @@ pub type Msg {
   DownloadsRetrieved(Result(List(offline.Download), String))
   DownloadChapter(series.Chapter, option.Option(series.Volume), offline.Kind)
   DownloadVolume(series.Volume)
+  DownloadAll
   DownloadEvent(offline.Event)
   DeleteDownload(offline.Download)
   DownloadChanged(Result(Nil, String))

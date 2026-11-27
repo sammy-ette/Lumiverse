@@ -151,6 +151,20 @@ fn update(m: Model, msg: Msg) {
           )
         _ -> #(m, effect.none())
       }
+    model.DownloadAll ->
+      case m.series, m.details {
+        option.Some(Ok(srs)), option.Some(details) ->
+          pump_queue(
+            Model(
+              ..m,
+              download_queue: list.append(
+                m.download_queue,
+                series_queue(m, srs, details),
+              ),
+            ),
+          )
+        _, _ -> #(m, effect.none())
+      }
     model.DownloadEvent(event) ->
       case event {
         offline.Started(key, completed, _) -> #(
@@ -523,7 +537,46 @@ fn volume_queue(
   srs: series.Series,
   volume: series.Volume,
 ) -> List(model.Queued) {
-  volume.chapters
+  queue_missing(m, srs, option.Some(volume), offline.Chapter, volume.chapters)
+}
+
+fn series_queue(
+  m: Model,
+  srs: series.Series,
+  details: series.Details,
+) -> List(model.Queued) {
+  let volumes =
+    readable_volumes(details)
+    |> list.sort(volume_sort(True))
+    |> list.map(fn(volume) { volume_queue(m, srs, volume) })
+    |> list.flatten
+  list.flatten([
+    volumes,
+    queue_missing(
+      m,
+      srs,
+      option.None,
+      offline.Chapter,
+      standalone_chapters(details),
+    ),
+    queue_missing(
+      m,
+      srs,
+      option.None,
+      offline.Special,
+      standalone_specials(details),
+    ),
+  ])
+}
+
+fn queue_missing(
+  m: Model,
+  srs: series.Series,
+  volume: option.Option(series.Volume),
+  kind: offline.Kind,
+  chapters: List(series.Chapter),
+) -> List(model.Queued) {
+  chapters
   |> list.sort(chapter_sort(True))
   |> list.filter(fn(chapter) {
     !chapter_complete(m, srs, chapter)
@@ -531,9 +584,15 @@ fn volume_queue(
       queued.chapter.id == chapter.id
     })
   })
-  |> list.map(fn(chapter) {
-    model.Queued(chapter, option.Some(volume), offline.Chapter)
-  })
+  |> list.map(fn(chapter) { model.Queued(chapter, volume, kind) })
+}
+
+fn all_chapters(details: series.Details) -> List(series.Chapter) {
+  list.flatten([
+    list.flatten(list.map(details.volumes, fn(volume) { volume.chapters })),
+    standalone_chapters(details),
+    standalone_specials(details),
+  ])
 }
 
 fn chapter_complete(
@@ -1372,29 +1431,106 @@ fn download_panel(
         "Downloads",
         model.ToggleDownloads,
         html.div([attribute.class("flex flex-col gap-4")], [
-          html.p([attribute.class("text-sm text-zinc-400")], [
-            element.text(
-              "Download whole volumes or individual chapters for offline reading.",
-            ),
-          ]),
           case m.downloads {
             Error("loading") ->
-              html.div([attribute.class("text-sm text-zinc-400")], [
-                html.i(
-                  [attribute.class("ph ph-[spinner-ball] animate-spin mr-2")],
-                  [],
-                ),
-                element.text("Loading offline downloads…"),
+              html.div([attribute.class("flex flex-col gap-4")], [
+                download_panel_intro(),
+                html.div([attribute.class("text-sm text-zinc-400")], [
+                  html.i(
+                    [
+                      attribute.class("ph ph-[spinner-ball] animate-spin mr-2"),
+                    ],
+                    [],
+                  ),
+                  element.text("Loading offline downloads…"),
+                ]),
               ])
             Error(error) ->
-              html.p([attribute.class("text-sm text-red-400")], [
-                element.text("Offline storage is unavailable: " <> error),
+              html.div([attribute.class("flex flex-col gap-4")], [
+                download_panel_intro(),
+                html.p([attribute.class("text-sm text-red-400")], [
+                  element.text("Offline storage is unavailable: " <> error),
+                ]),
               ])
-            Ok(_) -> download_groups(m, srs, api_key, details)
+            Ok(_) ->
+              html.div([attribute.class("flex flex-col gap-4")], [
+                download_panel_header(m, srs, details),
+                download_groups(m, srs, api_key, details),
+              ])
           },
         ]),
       )
   }
+}
+
+fn download_panel_intro() -> element.Element(Msg) {
+  html.p([attribute.class("text-sm text-zinc-400")], [
+    element.text("Download volumes or chapters for offline reading."),
+  ])
+}
+
+fn download_panel_header(
+  m: Model,
+  srs: series.Series,
+  details: series.Details,
+) -> element.Element(Msg) {
+  let chapters = all_chapters(details)
+  let complete =
+    list.all(chapters, fn(chapter) { chapter_complete(m, srs, chapter) })
+  let started =
+    list.any(chapters, fn(chapter) {
+      result.is_ok(find_download(m, srs, chapter))
+    })
+  html.div(
+    [
+      attribute.class(
+        "flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between",
+      ),
+    ],
+    [
+      download_panel_intro(),
+      case list.is_empty(chapters) {
+        True -> element.none()
+        False ->
+          case complete {
+            True ->
+              html.span(
+                [
+                  attribute.class(
+                    "flex shrink-0 items-center gap-1 text-xs text-emerald-400",
+                  ),
+                ],
+                [
+                  html.i([attribute.class("ph ph-[check-circle]")], []),
+                  element.text("All chapters offline"),
+                ],
+              )
+            False ->
+              button.render(
+                [
+                  html.i(
+                    [
+                      attribute.class(
+                        "leading-none text-2xl ph ph-[download-simple]",
+                      ),
+                    ],
+                    [],
+                  ),
+                  element.text(download_button_label(started)),
+                ],
+                [
+                  button.primary(),
+                  attribute.class(
+                    "inline-flex items-center gap-1.5 shrink-0 font-medium",
+                  ),
+                  attribute.disabled(m.download_busy),
+                  event.on_click(model.DownloadAll),
+                ],
+              )
+          }
+      },
+    ],
+  )
 }
 
 fn download_groups(
