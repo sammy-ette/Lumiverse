@@ -31,7 +31,6 @@ RUN apk add --no-cache ca-certificates vips
 WORKDIR /app
 COPY --from=backend-build  /lumiverse ./lumiverse
 COPY --from=frontend-build /build/dist ./dist
-COPY sw.js ./sw.js
 
 VOLUME ["/app/data"]
 ENV DB_PATH=/app/data/lumiverse.db

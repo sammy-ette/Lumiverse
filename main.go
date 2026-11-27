@@ -565,7 +565,7 @@ func main() {
 	app.Get("/manifest.json", etag.New(), serveMemory(manifestBytes, "application/manifest+json"))
 
 	app.Get("/sw.js", func(c fiber.Ctx) error {
-		swData, err := os.ReadFile("./sw.js")
+		swData, err := os.ReadFile("./dist/sw.js")
 		if err != nil {
 			return c.Status(fiber.StatusNotFound).SendString("not found")
 		}

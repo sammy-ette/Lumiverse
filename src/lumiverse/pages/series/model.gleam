@@ -9,7 +9,6 @@ pub type Tab {
   StorylineTab
   VolumesTab
   ChaptersTab
-  DownloadsTab
 }
 
 pub type StorylineItem {
@@ -21,6 +20,14 @@ pub type EditorSection {
   BasicInfoSection
   TagsSection
   DetailsSection
+}
+
+pub type Queued {
+  Queued(
+    chapter: series.Chapter,
+    volume: option.Option(series.Volume),
+    kind: offline.Kind,
+  )
 }
 
 pub type BasicInfoEdit {
@@ -38,10 +45,12 @@ pub type Model {
     details: option.Option(series.Details),
     downloads: Result(List(offline.Download), String),
     download_busy: Bool,
+    download_queue: List(Queued),
     time_left: option.Option(series.Time),
     admin: Bool,
     sort_ascending: Bool,
     active_tab: Tab,
+    show_downloads: Bool,
     loading_reader: Bool,
     // editor state
     show_editor: Bool,
@@ -60,6 +69,7 @@ pub type Msg {
   DetailsRetrieved(Result(series.Details, rsvp.Error))
   DownloadsRetrieved(Result(List(offline.Download), String))
   DownloadChapter(series.Chapter, option.Option(series.Volume), offline.Kind)
+  DownloadVolume(series.Volume)
   DownloadEvent(offline.Event)
   DeleteDownload(offline.Download)
   DownloadChanged(Result(Nil, String))
@@ -74,6 +84,7 @@ pub type Msg {
   ReadChapter(Int)
   ReadVolume(series.Volume)
   SetTab(Tab)
+  ToggleDownloads
   // editor msgs
   ShowEditor(Bool)
   SwitchEditorSection(EditorSection)

@@ -10,6 +10,18 @@ pub fn shell(
   on_close: msg,
   body: element.Element(msg),
 ) -> element.Element(msg) {
+  let sidebar_element = case sidebar {
+    [] -> element.none()
+    _ ->
+      html.div(
+        [
+          attribute.class(
+            "sm:w-44 sm:border-r border-zinc-700 flex sm:flex-col gap-1 p-3 pt-4 shrink-0",
+          ),
+        ],
+        sidebar,
+      )
+  }
   html.div(
     [
       attribute.class(
@@ -20,19 +32,12 @@ pub fn shell(
       html.div(
         [
           attribute.class(
-            "animate-enter-from-bottom bg-zinc-900 sm:border border-zinc-700 sm:rounded-xl flex max-sm:flex-col overflow-hidden w-full max-sm:h-full sm:w-[640px]",
+            "animate-enter-from-bottom bg-zinc-900 sm:border border-zinc-700 sm:rounded-xl flex max-sm:flex-col overflow-hidden w-full max-h-[80vh] max-sm:h-full max-sm:max-h-full sm:w-[640px]",
           ),
         ],
         [
-          html.div(
-            [
-              attribute.class(
-                "sm:w-44 sm:border-r border-zinc-700 flex sm:flex-col gap-1 p-3 pt-4 shrink-0",
-              ),
-            ],
-            sidebar,
-          ),
-          html.div([attribute.class("flex-1 flex flex-col min-w-0")], [
+          sidebar_element,
+          html.div([attribute.class("flex-1 flex flex-col min-w-0 min-h-0")], [
             html.div(
               [
                 attribute.class(
@@ -49,9 +54,12 @@ pub fn shell(
                 ]),
               ],
             ),
-            html.div([attribute.class("p-6 space-y-6 overflow-y-auto")], [
-              body,
-            ]),
+            html.div(
+              [
+                attribute.class("flex-1 min-h-0 overflow-y-auto p-6 space-y-6"),
+              ],
+              [body],
+            ),
           ]),
         ],
       ),
@@ -76,7 +84,11 @@ pub fn group(
   ])
 }
 
-pub fn option_btn(label: String, active: Bool, msg: msg) -> element.Element(msg) {
+pub fn option_btn(
+  label: String,
+  active: Bool,
+  msg: msg,
+) -> element.Element(msg) {
   button.render(
     [
       case active {
@@ -134,7 +146,11 @@ pub fn display_style_card(
   )
 }
 
-pub fn section_btn(label: String, active: Bool, msg: msg) -> element.Element(msg) {
+pub fn section_btn(
+  label: String,
+  active: Bool,
+  msg: msg,
+) -> element.Element(msg) {
   button.button(label, [
     event.on_click(msg),
     attribute.class("w-full text-left font-normal px-3 py-2"),

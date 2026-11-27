@@ -231,6 +231,7 @@ pub fn create_to_json(lib: LibraryCreate) -> json.Json {
           json.bool(c.collapse_series_relationships),
         ),
         #("enableMetadata", json.bool(c.enable_metadata)),
+        #("metadataProvider", json.int(3)),
         #("removePrefixForSortName", json.bool(c.remove_prefix_for_sort_name)),
         #(
           "inheritWebLinksFromFirstChapter",
@@ -264,11 +265,7 @@ pub fn list_paths(path: String, resp: api.Response(List(Path), a)) {
         Error(_) -> path
       }
   }
-  fetch.get(
-    "/api/library/list" <> query,
-    decode.list(path_decoder()),
-    resp,
-  )
+  fetch.get("/api/library/list" <> query, decode.list(path_decoder()), resp)
 }
 
 pub fn create(lib: LibraryCreate, resp: api.Response(Nil, a)) {
