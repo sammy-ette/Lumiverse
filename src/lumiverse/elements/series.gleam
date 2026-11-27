@@ -6,7 +6,7 @@ import lustre/attribute
 import lustre/element
 import lustre/element/html
 
-pub fn card(srs: series.SeriesMinimal) {
+pub fn card(srs: series.SeriesMinimal, blurred: Bool) {
   let user = account.get()
   html.a(
     [
@@ -15,17 +15,35 @@ pub fn card(srs: series.SeriesMinimal) {
     ],
     [
       html.div([attribute.class("snap-start sm:w-48 w-24 space-y-2")], [
-        html.img([
-          attribute.attribute("loading", "lazy"),
-          attribute.src(image_url.series_cover(
-            srs.id,
-            user |> account.image_key,
-          )),
-          attribute.alt(""),
-          attribute.class(
-            "rounded-lg bg-zinc-800 w-full object-cover sm:h-72 h-44 group-hover:brightness-75 transition-all duration-200",
-          ),
-        ]),
+        html.div(
+          [
+            attribute.class("relative overflow-hidden rounded-lg bg-zinc-800"),
+          ],
+          [
+            html.img([
+              attribute.attribute("loading", "lazy"),
+              attribute.src(image_url.series_cover(
+                srs.id,
+                user |> account.image_key,
+              )),
+              attribute.alt(srs.name),
+              attribute.class(
+                "w-full object-cover sm:h-72 h-44 group-hover:brightness-75 transition-all duration-200",
+              ),
+              case blurred {
+                True ->
+                  attribute.class(
+                    "blur-lg scale-110 group-hover:blur-none group-hover:scale-100",
+                  )
+                False -> attribute.none()
+              },
+            ]),
+            case blurred {
+              True -> blur_badge()
+              False -> element.none()
+            },
+          ],
+        ),
         html.div(
           [
             attribute.class(
@@ -41,7 +59,27 @@ pub fn card(srs: series.SeriesMinimal) {
   )
 }
 
-pub fn grid_card(srs: series.SeriesMinimal) {
+fn blur_badge() -> element.Element(a) {
+  html.div(
+    [
+      attribute.class(
+        "pointer-events-none absolute inset-0 flex items-center justify-center transition-opacity duration-200 group-hover:opacity-0",
+      ),
+    ],
+    [
+      html.span(
+        [
+          attribute.class(
+            "rounded-md bg-zinc-950/80 px-2 py-1 text-xs font-bold text-red-400 select-none",
+          ),
+        ],
+        [element.text("18+")],
+      ),
+    ],
+  )
+}
+
+pub fn grid_card(srs: series.SeriesMinimal, blurred: Bool) {
   let user = account.get()
   html.a(
     [
@@ -50,17 +88,35 @@ pub fn grid_card(srs: series.SeriesMinimal) {
     ],
     [
       html.div([attribute.class("w-full space-y-1.5")], [
-        html.img([
-          attribute.attribute("loading", "lazy"),
-          attribute.src(image_url.series_cover(
-            srs.id,
-            user |> account.image_key,
-          )),
-          attribute.alt(""),
-          attribute.class(
-            "rounded-lg bg-zinc-800 w-full object-cover aspect-[2/3] group-hover:brightness-75 transition-all duration-200",
-          ),
-        ]),
+        html.div(
+          [
+            attribute.class("relative overflow-hidden rounded-lg bg-zinc-800"),
+          ],
+          [
+            html.img([
+              attribute.attribute("loading", "lazy"),
+              attribute.src(image_url.series_cover(
+                srs.id,
+                user |> account.image_key,
+              )),
+              attribute.alt(srs.name),
+              attribute.class(
+                "w-full object-cover aspect-[2/3] group-hover:brightness-75 transition-all duration-200",
+              ),
+              case blurred {
+                True ->
+                  attribute.class(
+                    "blur-lg scale-110 group-hover:blur-none group-hover:scale-100",
+                  )
+                False -> attribute.none()
+              },
+            ]),
+            case blurred {
+              True -> blur_badge()
+              False -> element.none()
+            },
+          ],
+        ),
         html.div(
           [
             attribute.class(
@@ -93,7 +149,11 @@ pub fn cover_image_w(
 ) {
   let user = account.get()
   html.img([
-    attribute.src(image_url.series_cover_w(srs.id, user |> account.image_key, width)),
+    attribute.src(image_url.series_cover_w(
+      srs.id,
+      user |> account.image_key,
+      width,
+    )),
     attribute.alt(srs.name),
     ..attrs
   ])

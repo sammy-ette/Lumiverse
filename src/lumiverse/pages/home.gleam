@@ -29,6 +29,7 @@ type Model {
     carousel_control_clicked: Bool,
     carousel_index: Int,
     metadata: dict.Dict(Int, series_api.Metadata),
+    adult: List(Int),
   )
 }
 
@@ -37,6 +38,7 @@ type Msg {
   SeriesListRetrieved(Result(stream.SeriesList, rsvp.Error))
   MetadataRetrieved(Result(series_api.Metadata, rsvp.Error))
   CarouselListResponse(Result(List(series_api.SeriesMinimal), rsvp.Error))
+  AdultLoaded(Result(List(Int), rsvp.Error))
   CarouselTick(Int)
   CarouselPrev
   CarouselNext
@@ -67,9 +69,11 @@ fn init(_) {
       carousel_control_clicked: False,
       carousel_index: 0,
       metadata: dict.new(),
+      adult: [],
     ),
     effect.batch([
       stream.dashboard(DashboardRowsRetrieved),
+      series_api.adult_series(AdultLoaded),
       series_api.all(
         filter.Random,
         True,
@@ -157,6 +161,8 @@ fn update(m: Model, msg: Msg) {
         },
       )
     }
+    AdultLoaded(Ok(ids)) -> #(Model(..m, adult: ids), effect.none())
+    AdultLoaded(Error(_)) -> #(m, effect.none())
     MetadataRetrieved(Ok(metadata)) -> {
       #(
         Model(..m, metadata: m.metadata |> dict.insert(metadata.id, metadata)),
@@ -275,7 +281,9 @@ fn view(m: Model) {
                           "flex gap-4 overflow-x-auto snap-x snap-mandatory pb-1",
                         ),
                       ],
-                      list.map(row.items, series.card),
+                      list.map(row.items, fn(srs) {
+                        series.card(srs, list.contains(m.adult, srs.id))
+                      }),
                     ),
                   ])
                 }),

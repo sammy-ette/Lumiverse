@@ -614,7 +614,7 @@ fn display(
   metadata: series.Metadata,
   details: series.Details,
 ) {
-  let new_time_range = date.get_time(date.now()) - 3 * { 24 * 60 * 60 * 1000 }
+  let new_time_range = new_cutoff()
   let account = account.get()
   let api_key = account |> account.image_key
   let cover_url = image_url.series_cover_w(srs.id, api_key, 800)
@@ -630,10 +630,25 @@ fn display(
         [
           attribute.class("relative z-10 flex flex-col gap-4"),
         ],
-        [about_section(metadata), content_tabs(m, srs, details, api_key)],
+        [about_section(metadata), content_tabs(m, srs, details, api_key, new_time_range)],
       ),
     ],
   )
+}
+
+/// Anything created inside this window gets a "New!" chip.
+fn new_cutoff() -> Int {
+  date.get_time(date.now()) - 3 * { 24 * 60 * 60 * 1000 }
+}
+
+fn is_new(created: date.Date, cutoff: Int) -> Bool {
+  date.get_time(created) > cutoff
+}
+
+fn new_badge(size: String) -> element.Element(Msg) {
+  tag.simple("New!", [
+    attribute.class("bg-rose-600 normal-case! font-bold! " <> size),
+  ])
 }
 
 fn background_blur(blur_url: String) -> element.Element(Msg) {
@@ -710,13 +725,9 @@ fn title_block(
           ),
         ],
         [
-          case srs.created |> date.get_time() > new_time_range {
+          case is_new(srs.created, new_time_range) {
             True ->
-              tag.simple("New!", [
-                attribute.class(
-                  "bg-rose-600 normal-case! font-bold! text-[0.9rem]!",
-                ),
-              ])
+              new_badge("text-[0.9rem]!")
             False -> element.none()
           },
           html.h1([attribute.class("text-xl sm:text-5xl")], [
@@ -996,6 +1007,7 @@ fn content_tabs(
   srs: series.Series,
   details: series.Details,
   api_key: String,
+  new_time_range: Int,
 ) -> element.Element(Msg) {
   let filtered_chapters = filtered_chapters(details)
   let has_volumes = !list.is_empty(details.volumes)
@@ -1005,9 +1017,10 @@ fn content_tabs(
     tab_bar(m, has_volumes, has_chapters),
     case m.active_tab {
       model.StorylineTab ->
-        storyline_tab(m, details, filtered_chapters, api_key)
-      model.VolumesTab -> volumes_tab(m, details, api_key)
-      model.ChaptersTab -> chapters_tab(m, filtered_chapters, api_key)
+        storyline_tab(m, details, filtered_chapters, api_key, new_time_range)
+      model.VolumesTab -> volumes_tab(m, details, api_key, new_time_range)
+      model.ChaptersTab ->
+        chapters_tab(m, filtered_chapters, api_key, new_time_range)
       model.DownloadsTab -> downloads_tab(m, srs, details)
     },
   ])
@@ -1083,6 +1096,7 @@ fn storyline_tab(
   details: series.Details,
   filtered_chapters: List(series.Chapter),
   api_key: String,
+  new_time_range: Int,
 ) -> element.Element(Msg) {
   let vol_items =
     list.map(details.volumes, fn(vol: series.Volume) {
@@ -1124,6 +1138,7 @@ fn storyline_tab(
             },
             pct,
             vol.pages_read == vol.pages && vol.pages > 0,
+            is_new(vol.created, new_time_range),
             [event.on_click(model.ReadVolume(vol))],
           )
         }
@@ -1138,6 +1153,7 @@ fn storyline_tab(
             option.None,
             pct,
             chp.pages_read == chp.pages && chp.pages > 0,
+            is_new(chp.created, new_time_range),
             [event.on_click(model.ReadChapter(chp.id))],
           )
         }
@@ -1150,6 +1166,7 @@ fn volumes_tab(
   m: Model,
   details: series.Details,
   api_key: String,
+  new_time_range: Int,
 ) -> element.Element(Msg) {
   html.div(
     [attribute.class("flex flex-wrap gap-3")],
@@ -1176,6 +1193,7 @@ fn volumes_tab(
           },
           pct,
           vol.pages_read == vol.pages && vol.pages > 0,
+          is_new(vol.created, new_time_range),
           [event.on_click(model.ReadVolume(vol))],
         )
       },
@@ -1187,6 +1205,7 @@ fn chapters_tab(
   m: Model,
   filtered_chapters: List(series.Chapter),
   api_key: String,
+  new_time_range: Int,
 ) -> element.Element(Msg) {
   let chp_sort = fn(a: series.Chapter, b: series.Chapter) {
     let cmp = float.compare(a.sort_order, b.sort_order)
@@ -1208,6 +1227,7 @@ fn chapters_tab(
         option.None,
         pct,
         chp.pages_read == chp.pages && chp.pages > 0,
+        is_new(chp.created, new_time_range),
         [event.on_click(model.ReadChapter(chp.id))],
       )
     }),
@@ -1480,6 +1500,7 @@ fn cover_card(
   subtitle: option.Option(String),
   pct: Float,
   complete: Bool,
+  recent: Bool,
   attrs: List(attribute.Attribute(Msg)),
 ) {
   html.div(
@@ -1494,8 +1515,14 @@ fn cover_card(
         attribute.alt(title),
       ]),
       html.div([attribute.class("space-y-1")], [
-        html.span([attribute.class("font-medium text-sm block")], [
-          element.text(title),
+        html.div([attribute.class("flex items-center gap-1.5")], [
+          case recent {
+            True -> new_badge("text-[0.7rem]! px-1.5! py-0! shrink-0")
+            False -> element.none()
+          },
+          html.span([attribute.class("font-medium text-sm block min-w-0")], [
+            element.text(title),
+          ]),
         ]),
         case subtitle {
           option.None -> element.none()

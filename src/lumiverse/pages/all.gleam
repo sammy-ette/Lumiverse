@@ -43,11 +43,13 @@ type Model {
     page: Int,
     has_more: Bool,
     sidebar_open: Bool,
+    adult: List(Int),
   )
 }
 
 type Msg {
   SeriesLoaded(Result(List(series_api.SeriesMinimal), rsvp.Error))
+  AdultLoaded(Result(List(Int), rsvp.Error))
   GenresLoaded(Result(List(series_api.Tag), rsvp.Error))
   TagsLoaded(Result(List(series_api.Tag), rsvp.Error))
   SetSort(filter.SortField)
@@ -99,6 +101,7 @@ fn init(_) {
       page: 1,
       has_more: False,
       sidebar_open: False,
+      adult: [],
     )
   #(
     m,
@@ -106,6 +109,7 @@ fn init(_) {
       do_fetch(m),
       series_api.genres(GenresLoaded),
       series_api.tags(TagsLoaded),
+      series_api.adult_series(AdultLoaded),
     ]),
   )
 }
@@ -197,6 +201,9 @@ fn update(m: Model, msg: Msg) {
       effect.none(),
     )
     GenresLoaded(Error(_)) -> #(m, effect.none())
+
+    AdultLoaded(Ok(ids)) -> #(Model(..m, adult: ids), effect.none())
+    AdultLoaded(Error(_)) -> #(m, effect.none())
 
     TagsLoaded(Ok(tags)) -> #(Model(..m, available_tags: tags), effect.none())
     TagsLoaded(Error(_)) -> #(m, effect.none())
@@ -715,7 +722,9 @@ fn series_grid(m: Model) {
               "flex-1 grid gap-3 items-start content-start grid-cols-[repeat(auto-fill,minmax(8rem,1fr))]",
             ),
           ],
-          list.map(items, series.grid_card),
+          list.map(items, fn(srs) {
+            series.grid_card(srs, list.contains(m.adult, srs.id))
+          }),
         ),
         pagination_bar(m),
       ])

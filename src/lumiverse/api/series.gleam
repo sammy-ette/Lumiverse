@@ -2,6 +2,7 @@ import gleam/dynamic
 import gleam/dynamic/decode
 import gleam/int
 import gleam/json
+import gleam/list
 import gleam/option
 import gleam/result
 import lumiverse/api/api
@@ -42,6 +43,7 @@ pub type Volume {
     id: Int,
     name: String,
     max_number: Int,
+    created: date.Date,
     chapters: List(Chapter),
     pages: Int,
     pages_read: Int,
@@ -52,10 +54,19 @@ pub fn volume_decoder() {
   use id <- decode.field("id", decode.int)
   use name <- decode.field("name", decode.string)
   use max_number <- decode.field("maxNumber", decode.int)
+  use created <- decode.field("created", date_decoder())
   use chapters <- decode.field("chapters", decode.list(chapter_decoder()))
   use pages <- decode.field("pages", decode.int)
   use pages_read <- decode.field("pagesRead", decode.int)
-  decode.success(Volume(id:, name:, max_number:, chapters:, pages:, pages_read:))
+  decode.success(Volume(
+    id:,
+    name:,
+    max_number:,
+    created:,
+    chapters:,
+    pages:,
+    pages_read:,
+  ))
 }
 
 pub type Chapter {
@@ -63,6 +74,7 @@ pub type Chapter {
     id: Int,
     title: String,
     sort_order: Float,
+    created: date.Date,
     pages: Int,
     pages_read: Int,
   )
@@ -72,9 +84,17 @@ pub fn chapter_decoder() {
   use id <- decode.field("id", decode.int)
   use title <- decode.field("title", decode.string)
   use sort_order <- decode.field("sortOrder", decode.float)
+  use created <- decode.field("created", date_decoder())
   use pages <- decode.field("pages", decode.int)
   use pages_read <- decode.field("pagesRead", decode.int)
-  decode.success(Chapter(id:, title:, sort_order:, pages:, pages_read:))
+  decode.success(Chapter(
+    id:,
+    title:,
+    sort_order:,
+    created:,
+    pages:,
+    pages_read:,
+  ))
 }
 
 pub type SeriesMinimal {
@@ -553,6 +573,31 @@ pub fn all(
     )),
     decode.list(minimal_decoder()),
     resp,
+  )
+}
+
+/// IDs of every series rated AdultsOnly (13). Kavita's pageSize=0 means no
+/// limit, so one request returns the whole set used to blur list covers.
+pub fn adult_series(resp: api.Response(List(Int), a)) {
+  all(
+    filter.SortName,
+    True,
+    [
+      filter.Statement(
+        filter.Equal,
+        filter.AgeRating,
+        age_rating_to_int(AdultsOnly) |> int.to_string,
+      ),
+    ],
+    filter.Or,
+    1,
+    0,
+    fn(result) {
+      resp(case result {
+        Ok(items) -> Ok(list.map(items, fn(item) { item.id }))
+        Error(err) -> Error(err)
+      })
+    },
   )
 }
 

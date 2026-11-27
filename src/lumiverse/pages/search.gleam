@@ -392,20 +392,38 @@ fn filters_panel(m: Model, avail_tags: List(series.Tag)) {
 fn result_row(m: Model, r: search.SeriesSearchResult) {
   let user = account.get()
   let cover_url = image_url.series_cover_w(r.series_id, account.image_key(user), 100)
+  let blurred = case dict.get(m.metadata, r.series_id) {
+    Ok(meta) -> meta.age_rating == series.AdultsOnly
+    Error(_) -> False
+  }
   html.a(
     [
       attribute.href("/series/" <> int.to_string(r.series_id)),
       attribute.class(
-        "flex gap-3 p-3 rounded-lg bg-zinc-900 hover:bg-zinc-800 transition-colors",
+        "group flex gap-3 p-3 rounded-lg bg-zinc-900 hover:bg-zinc-800 transition-colors",
       ),
     ],
     [
-      html.img([
-        attribute.src(cover_url),
-        attribute.alt(r.name),
-        attribute.class("w-12 h-[4.5rem] object-cover rounded flex-shrink-0"),
-        attribute.attribute("loading", "lazy"),
-      ]),
+      html.div(
+        [attribute.class("relative overflow-hidden rounded flex-shrink-0")],
+        [
+          html.img([
+            attribute.src(cover_url),
+            attribute.alt(r.name),
+            attribute.class(
+              "w-12 h-[4.5rem] object-cover transition-all duration-200",
+            ),
+            attribute.attribute("loading", "lazy"),
+            case blurred {
+              True ->
+                attribute.class(
+                  "blur-md scale-110 group-hover:blur-none group-hover:scale-100",
+                )
+              False -> attribute.none()
+            },
+          ]),
+        ],
+      ),
       html.div([attribute.class("flex flex-col gap-1 min-w-0 flex-1")], [
         html.span(
           [attribute.class("font-semibold text-sm text-zinc-100 leading-snug")],
